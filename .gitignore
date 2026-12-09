@@ -1,0 +1,135 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# SahyogCity — .gitignore
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Environment secrets — NEVER commit real .env files
+.env
+.env.*
+# Keep example templates (no secrets)
+!.env.example
+!**/.env.example
+
+# Private keys, certificates & local credential files
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jks
+credentials.json
+*service-account*.json
+
+# Node.js
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Build outputs & caches
+dist/
+build/
+.vite/
+.cache/
+.eslintcache
+client/dist/
+client/build/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.venv/
+venv/
+env/
+.Python
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# AI model files & local model caches (large binaries — stored locally, not in Git)
+ai-service/models/
+*.pt
+*.pth
+*.onnx
+*.bin
+*.safetensors
+*.pkl
+*.h5
+.huggingface/
+.torch/
+
+# Logs
+logs/
+*.log
+server/logs/
+ai-service/logs/
+
+# Temporary uploads / media processing
+tmp/
+temp/
+uploads/
+server/uploads/
+ai-service/tmp/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Docker
+.docker/
+docker-data/
+
+# Coverage & test reports
+coverage/
+.nyc_output/
+htmlcov/
+.coverage
+*.cover
+test-results/
+junit*.xml
+
+# TypeScript (future phases may add TS)
+*.tsbuildinfo
+
+# MinIO local data (if ever accidentally run locally outside Docker)
+minio-data/
+
+# Database backups, dumps & local database files
+backups/
+*.dump
+*.sql.gz
+*.bak
+*.sqlite
+*.sqlite3
+*.db
+
+# Local AI-agent workspace metadata & accidental archives
+.claude/
+.cursor/
+.gemini/
+.windsurf/
+.antigravity/
+.agent/
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.rar
+*.7z
+*~
+*.orig
+
+# Internal development & historical phase planning documentation (kept local)
+AGENT_RULES.md
+IMPLEMENTATION_STATUS.md
+docs/

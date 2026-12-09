@@ -1,0 +1,242 @@
+# SahyogCity — Docker Compose (Phase 1 Foundation)
+# All services communicate via Docker service names on sahyogcity-network.
+# Do NOT use localhost to connect between containers.
+
+networks:
+  sahyogcity-network:
+    driver: bridge
+    name: sahyogcity-network
+
+volumes:
+  sahyogcity-postgres-data:
+    name: sahyogcity-postgres-data
+  sahyogcity-redis-data:
+    name: sahyogcity-redis-data
+  sahyogcity-minio-data:
+    name: sahyogcity-minio-data
+  sahyogcity-models-data:
+    name: sahyogcity-models-data
+
+services:
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # PostgreSQL 16 + PostGIS 3.x
+  # Primary application database. Runs entirely inside Docker.
+  # No native Windows PostgreSQL installation required.
+  # ─────────────────────────────────────────────────────────────────────────────
+  postgres:
+    image: postgis/postgis:16-3.4
+    container_name: sahyogcity-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sahyogcity}
+      POSTGRES_USER: ${POSTGRES_USER:-sahyog}
+      # Local Docker development default; override POSTGRES_PASSWORD in .env for non-local use
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme_dev}
+      PGTZ: UTC
+      TZ: UTC
+    # Bound to localhost for local development; do not expose database port publicly
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
+    volumes:
+      - sahyogcity-postgres-data:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - sahyogcity-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sahyog} -d ${POSTGRES_DB:-sahyogcity}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Redis 7
+  # Cache, queues, and temporary processing state.
+  # ─────────────────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: sahyogcity-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    # Bound to localhost for local development; do not expose Redis port publicly
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
+    volumes:
+      - sahyogcity-redis-data:/data
+    networks:
+      - sahyogcity-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # MinIO
+  # S3-compatible local object storage for media files.
+  # API: port 9000 | Console: port 9001
+  # ─────────────────────────────────────────────────────────────────────────────
+  minio:
+    image: quay.io/minio/minio:latest
+    container_name: sahyogcity-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      # Local Docker development defaults; override in .env for non-local use
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin_dev_secret}
+    # Bound to localhost for local development (backend proxies all media streams; no direct browser presigned URLs)
+    ports:
+      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - sahyogcity-minio-data:/data
+    networks:
+      - sahyogcity-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # MinIO setup (one-shot) — creates required buckets
+  # Runs once on startup, exits after bucket creation.
+  # ─────────────────────────────────────────────────────────────────────────────
+  minio-setup:
+    image: quay.io/minio/mc:latest
+    container_name: sahyogcity-minio-setup
+    depends_on:
+      minio:
+        condition: service_healthy
+    networks:
+      - sahyogcity-network
+    environment:
+      # Local Docker development defaults; override in .env for non-local use
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin_dev_secret}
+    entrypoint: >
+      /bin/sh -c "
+        echo 'Waiting for MinIO...' &&
+        mc alias set local http://minio:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD} &&
+        mc mb --ignore-existing local/complaint-media &&
+        mc mb --ignore-existing local/resolution-media &&
+        mc mb --ignore-existing local/ai-temp &&
+        mc anonymous set none local/complaint-media &&
+        mc anonymous set none local/resolution-media &&
+        mc anonymous set none local/ai-temp &&
+        echo 'MinIO buckets ready.' &&
+        exit 0
+      "
+    restart: "no"
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Backend — Node.js + Express.js
+  # REST API skeleton (Phase 1: health endpoint only)
+  # ─────────────────────────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: sahyogcity-backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      PORT: 3000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-sahyog}:${POSTGRES_PASSWORD:-changeme_dev}@postgres:5432/${POSTGRES_DB:-sahyogcity}
+      REDIS_URL: redis://redis:6379
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: 9000
+      MINIO_USE_SSL: "false"
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin_dev_secret}
+      MINIO_BUCKET_COMPLAINT_MEDIA: complaint-media
+      MINIO_BUCKET_RESOLUTION_MEDIA: resolution-media
+      MINIO_BUCKET_AI_TEMP: ai-temp
+      AI_SERVICE_URL: http://ai-service:8000
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env (generate with crypto.randomBytes(64))}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET must be set in .env (generate with crypto.randomBytes(64))}
+      JWT_ACCESS_EXPIRY: ${JWT_ACCESS_EXPIRY:-15m}
+      JWT_REFRESH_EXPIRY: ${JWT_REFRESH_EXPIRY:-7d}
+      BCRYPT_SALT_ROUNDS: ${BCRYPT_SALT_ROUNDS:-12}
+      # Optional Gemini Analytics Assistant key (backend-only; leave blank to disable)
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    ports:
+      - "${BACKEND_HOST_PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    networks:
+      - sahyogcity-network
+    volumes:
+      - ./server/src:/app/src:ro
+      - ./database:/app/database:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:3000/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Frontend — React + Vite
+  # Development server (Phase 1: startup page only)
+  # ─────────────────────────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    container_name: sahyogcity-frontend
+    restart: unless-stopped
+    environment:
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:3000/api/v1}
+      VITE_SOCKET_URL: ${VITE_SOCKET_URL:-http://localhost:3000}
+    ports:
+      - "${FRONTEND_HOST_PORT:-5173}:5173"
+    depends_on:
+      - backend
+    networks:
+      - sahyogcity-network
+    volumes:
+      - ./client/src:/app/src:ro
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # AI Service — Python + FastAPI
+  # AI processing skeleton (Phase 1: health endpoint only)
+  # ─────────────────────────────────────────────────────────────────────────────
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    container_name: sahyogcity-ai-service
+    restart: unless-stopped
+    environment:
+      AI_SERVICE_PORT: 8000
+      MODEL_DIR: ${MODEL_DIR:-/app/models}
+      AI_DEVICE: ${AI_DEVICE:-cpu}
+      ENVIRONMENT: ${ENVIRONMENT:-${NODE_ENV:-development}}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-25}
+    # Bound to localhost for local development; browser must never call AI service directly
+    ports:
+      - "127.0.0.1:${AI_SERVICE_HOST_PORT:-8000}:8000"
+    volumes:
+      - sahyogcity-models-data:/app/models
+      - ./ai-service/app:/app/app:ro
+      - ./ai-service/tests:/app/tests:ro
+    networks:
+      - sahyogcity-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s

@@ -1,0 +1,16 @@
+node_modules/
+dist/
+build/
+.vite/
+.git/
+.vscode/
+.idea/
+.env
+.env.*
+!.env.example
+logs/
+*.log
+*.pem
+*.key
+*.crt
+coverage/
