@@ -886,10 +886,8 @@ async function processNextJob() {
   if (!isWorkerRunning) return;
 
   try {
-    // 1. Process any due delayed retries from Redis ZSET
-    await aiJobQueueService.processDelayedRetries();
-
-    // 2. Claim next pending job from queue
+    // Delayed retries in Redis ZSET are moved back to pending by aiRecoveryService.processDelayedQueue().
+    // Claim next pending job from queue
     const job = await aiJobQueueService.claimNextJob(WORKER_ID);
     if (job) {
       await processJob(job);
