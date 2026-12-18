@@ -10,7 +10,7 @@
  * - Zero duplicated authentication logic across child components
  */
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000/api/v1';
 
@@ -22,6 +22,7 @@ export function AuthProvider({ children }) {
   const [refreshToken, setRefreshToken] = useState(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState(null);
+  const refreshPromiseRef = useRef(null);
 
   /**
    * Save session tokens and user state to memory & localStorage.
@@ -57,35 +58,46 @@ export function AuthProvider({ children }) {
   }, []);
 
   /**
-   * Rotate access token using stored refresh token.
+   * Rotate access token using stored refresh token (coalesces concurrent calls
+   * so simultaneous triggers never submit the same refresh token twice).
    */
   const refreshTokens = useCallback(async (existingRefreshToken) => {
+    if (refreshPromiseRef.current) {
+      return refreshPromiseRef.current;
+    }
+
     const rawRefresh = existingRefreshToken || refreshToken || localStorage.getItem('refreshToken');
     if (!rawRefresh) {
       clearSession();
       return null;
     }
 
-    try {
-      const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken: rawRefresh }),
-      });
+    const refreshWork = (async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refreshToken: rawRefresh }),
+        });
 
-      const data = await res.json();
-      if (res.ok && data.status === 'success' && data.data?.tokens) {
-        setSession(data.data.user, data.data.tokens);
-        return data.data.tokens.accessToken;
-      } else {
+        const data = await res.json();
+        if (res.ok && data.status === 'success' && data.data?.tokens) {
+          setSession(data.data.user, data.data.tokens);
+          return data.data.tokens.accessToken;
+        }
         clearSession();
         return null;
+      } catch (err) {
+        console.warn('[AuthContext] Token refresh failed:', err.message);
+        clearSession();
+        return null;
+      } finally {
+        refreshPromiseRef.current = null;
       }
-    } catch (err) {
-      console.warn('[AuthContext] Token refresh failed:', err.message);
-      clearSession();
-      return null;
-    }
+    })();
+
+    refreshPromiseRef.current = refreshWork;
+    return refreshWork;
   }, [refreshToken, setSession, clearSession]);
 
   /**

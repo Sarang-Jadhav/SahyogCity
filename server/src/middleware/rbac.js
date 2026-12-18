@@ -13,6 +13,7 @@
 'use strict';
 
 const { getPool } = require('../config/database');
+const { AUTHORITY_ROLES } = require('../utils/authorityContext');
 
 /**
  * Standard 403 Forbidden response helper.
@@ -57,6 +58,16 @@ function requireRole(roles) {
         res,
         `Access denied. Requires one of the following roles: [${allowed.join(', ')}].`,
         'FORBIDDEN'
+      );
+    }
+
+    // 3. Enforce valid authority relationship for officer and department_head accounts
+    if (AUTHORITY_ROLES.includes(req.user.role) && req.user.authority_valid === false) {
+      return sendForbidden(
+        res,
+        req.user.authority_error_message ||
+          'No active officer or department assignment found for this authority account.',
+        req.user.authority_error_code || 'OFFICER_NOT_FOUND'
       );
     }
 
@@ -112,9 +123,11 @@ function requireDepartment(departmentIdResolver = 'departmentId') {
     try {
       const pool = getPool();
       const query = `
-        SELECT id, department_id, designation, badge_number, is_available
-        FROM officers
-        WHERE user_id = $1;
+        SELECT o.id, o.department_id, o.designation, o.badge_number, o.is_available,
+               d.is_active AS department_is_active
+        FROM officers o
+        JOIN departments d ON d.id = o.department_id
+        WHERE o.user_id = $1;
       `;
       const result = await pool.query(query, [req.user.id]);
 
@@ -127,6 +140,13 @@ function requireDepartment(departmentIdResolver = 'departmentId') {
       }
 
       const officer = result.rows[0];
+      if (officer.department_is_active !== true) {
+        return sendForbidden(
+          res,
+          'Your assigned department is currently inactive. Please contact an administrator.',
+          'DEPARTMENT_INACTIVE'
+        );
+      }
       req.officer = {
         id: officer.id,
         departmentId: officer.department_id,

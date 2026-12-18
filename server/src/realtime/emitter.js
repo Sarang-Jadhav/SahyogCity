@@ -11,6 +11,9 @@
 'use strict';
 
 const { SOCKET_EVENTS } = require('./events');
+const { getPool } = require('../config/database');
+const { AUTHORITY_ROLES, loadLiveAuthUsersBatch } = require('../utils/authorityContext');
+const { disconnectSocketSession } = require('./socketAuth');
 
 function getNamespace() {
   try {
@@ -18,6 +21,180 @@ function getNamespace() {
     return realtimeIndex.getRealtimeNamespace ? realtimeIndex.getRealtimeNamespace() : null;
   } catch (_) {
     return null;
+  }
+}
+
+/**
+ * Evaluates room-level authorization for an authenticated live user.
+ * Fails closed for unrecognized room prefixes or missing records.
+ *
+ * @param {string} roomName
+ * @param {object} liveUser
+ * @param {object|null} complaintRow
+ * @returns {boolean}
+ */
+function isLiveUserAuthorizedForRoom(roomName, liveUser, complaintRow = null) {
+  if (!roomName || !liveUser) return false;
+
+  if (roomName.startsWith('user:')) {
+    const targetUserId = roomName.slice('user:'.length);
+    return liveUser.id === targetUserId;
+  }
+
+  if (roomName === 'role:admin') {
+    return liveUser.role_id === 'admin';
+  }
+
+  if (roomName.startsWith('department:')) {
+    const targetDeptId = roomName.slice('department:'.length);
+    return (
+      liveUser.role_id === 'admin' ||
+      (AUTHORITY_ROLES.includes(liveUser.role_id) &&
+        liveUser.authority_valid === true &&
+        liveUser.department_id === targetDeptId)
+    );
+  }
+
+  if (roomName.startsWith('complaint:')) {
+    if (!complaintRow) return false;
+    if (liveUser.role_id === 'admin') return true;
+    if (liveUser.role_id === 'citizen') {
+      return complaintRow.citizen_id === liveUser.id;
+    }
+    if (AUTHORITY_ROLES.includes(liveUser.role_id)) {
+      if (liveUser.authority_valid !== true) return false;
+      const isSameDept =
+        Boolean(complaintRow.department_id) &&
+        complaintRow.department_id === liveUser.department_id;
+      const isAssignedOfficer =
+        Boolean(liveUser.officer_id) &&
+        complaintRow.assigned_officer_id === liveUser.officer_id;
+      return isSameDept || isAssignedOfficer;
+    }
+    return false;
+  }
+
+  return false;
+}
+
+/**
+ * Batched, fail-closed passive broadcast authorization for a protected Socket.IO room.
+ * Verifies token expiration, live account active status, role/department parity,
+ * and room-specific authorization before delivering passive broadcasts.
+ *
+ * Note: Single-instance namespace scope (`ns.sockets` + `ns.adapter.rooms`);
+ * multi-replica deployments require distributed invalidation / Redis adapter.
+ *
+ * @param {string} roomName
+ * @param {string} eventType
+ * @param {object} data
+ * @returns {Promise<number>} Count of authorized sockets that received the event.
+ */
+async function emitProtectedRoom(roomName, eventType, data) {
+  if (!roomName || !eventType) return 0;
+
+  try {
+    const ns = getNamespace();
+    if (!ns || !ns.sockets || !ns.adapter?.rooms) return 0;
+
+    const roomSocketIds = ns.adapter.rooms.get(roomName);
+    if (!roomSocketIds || roomSocketIds.size === 0) return 0;
+
+    const candidates = [];
+    const nowMs = Date.now();
+
+    for (const socketId of Array.from(roomSocketIds)) {
+      const socket = ns.sockets.get(socketId);
+      if (!socket) continue;
+
+      if (!socket.user || !socket.user.id) {
+        disconnectSocketSession(socket, 'UNAUTHORIZED', 'Socket authentication context missing.');
+        continue;
+      }
+
+      const tokenExpiresAtMs = socket?.authContext?.tokenExpiresAtMs;
+      if (Number.isFinite(tokenExpiresAtMs) && nowMs >= tokenExpiresAtMs) {
+        disconnectSocketSession(
+          socket,
+          'TOKEN_EXPIRED',
+          'Access token has expired. Please refresh your session and reconnect.'
+        );
+        continue;
+      }
+
+      candidates.push(socket);
+    }
+
+    if (candidates.length === 0) return 0;
+
+    const uniqueUserIds = Array.from(new Set(candidates.map((s) => s.user.id)));
+    const liveUsersMap = await loadLiveAuthUsersBatch(uniqueUserIds);
+
+    let complaintRow = null;
+    if (roomName.startsWith('complaint:')) {
+      const complaintId = roomName.slice('complaint:'.length);
+      const pool = getPool();
+      const compRes = await pool.query(
+        'SELECT id, citizen_id, department_id, assigned_officer_id FROM complaints WHERE id = $1;',
+        [complaintId]
+      );
+      complaintRow = compRes.rows[0] || null;
+    }
+
+    const payload = createEventPayload(eventType, data);
+    let delivered = 0;
+
+    for (const socket of candidates) {
+      const liveUser = liveUsersMap.get(socket.user.id);
+
+      if (!liveUser || !liveUser.is_active) {
+        disconnectSocketSession(
+          socket,
+          'ACCOUNT_DEACTIVATED',
+          'Your account is inactive or no longer exists.'
+        );
+        continue;
+      }
+
+      if (AUTHORITY_ROLES.includes(liveUser.role_id) && !liveUser.authority_valid) {
+        disconnectSocketSession(
+          socket,
+          liveUser.authority_error_code,
+          liveUser.authority_error_message
+        );
+        continue;
+      }
+
+      if (
+        liveUser.role_id !== socket.user.role ||
+        (liveUser.department_id || null) !== (socket.user.departmentId || null)
+      ) {
+        disconnectSocketSession(
+          socket,
+          'SESSION_INVALIDATED',
+          'Your account role or department changed. Please reconnect.'
+        );
+        continue;
+      }
+
+      if (!isLiveUserAuthorizedForRoom(roomName, liveUser, complaintRow)) {
+        try {
+          if (typeof socket.leave === 'function') {
+            socket.leave(roomName);
+          }
+        } catch (_) {}
+        continue;
+      }
+
+      socket.emit(eventType, payload);
+      delivered += 1;
+    }
+
+    return delivered;
+  } catch (err) {
+    // Fail closed: never broadcast if recipient authorization could not be verified
+    console.error(`[Realtime Emitter] Fail-closed broadcast abort for ${eventType} (${roomName}):`, err.message);
+    return 0;
   }
 }
 
@@ -44,15 +221,8 @@ function createEventPayload(eventType, data = {}) {
  * @param {object} data - Event payload.
  */
 function emitToUser(userId, eventType, data) {
-  if (!userId) return;
-  try {
-    const ns = getNamespace();
-    if (!ns) return;
-    const payload = createEventPayload(eventType, data);
-    ns.to(`user:${userId}`).emit(eventType, payload);
-  } catch (err) {
-    console.error(`[Realtime Emitter] Failed to emit ${eventType} to user:${userId}:`, err.message);
-  }
+  if (!userId) return Promise.resolve(0);
+  return emitProtectedRoom(`user:${userId}`, eventType, data);
 }
 
 /**
@@ -61,17 +231,11 @@ function emitToUser(userId, eventType, data) {
  * @param {string} departmentId - Target department UUID.
  * @param {string} eventType - Event constant.
  * @param {object} data - Event payload.
+ * @returns {Promise<number>}
  */
 function emitToDepartment(departmentId, eventType, data) {
-  if (!departmentId) return;
-  try {
-    const ns = getNamespace();
-    if (!ns) return;
-    const payload = createEventPayload(eventType, data);
-    ns.to(`department:${departmentId}`).emit(eventType, payload);
-  } catch (err) {
-    console.error(`[Realtime Emitter] Failed to emit ${eventType} to department:${departmentId}:`, err.message);
-  }
+  if (!departmentId) return Promise.resolve(0);
+  return emitProtectedRoom(`department:${departmentId}`, eventType, data);
 }
 
 /**
@@ -80,17 +244,11 @@ function emitToDepartment(departmentId, eventType, data) {
  * @param {string} complaintId - Target complaint UUID.
  * @param {string} eventType - Event constant.
  * @param {object} data - Event payload.
+ * @returns {Promise<number>}
  */
 function emitToComplaintRoom(complaintId, eventType, data) {
-  if (!complaintId) return;
-  try {
-    const ns = getNamespace();
-    if (!ns) return;
-    const payload = createEventPayload(eventType, data);
-    ns.to(`complaint:${complaintId}`).emit(eventType, payload);
-  } catch (err) {
-    console.error(`[Realtime Emitter] Failed to emit ${eventType} to complaint:${complaintId}:`, err.message);
-  }
+  if (!complaintId) return Promise.resolve(0);
+  return emitProtectedRoom(`complaint:${complaintId}`, eventType, data);
 }
 
 /**
@@ -98,16 +256,10 @@ function emitToComplaintRoom(complaintId, eventType, data) {
  *
  * @param {string} eventType - Event constant.
  * @param {object} data - Event payload.
+ * @returns {Promise<number>}
  */
 function emitToAdmin(eventType, data) {
-  try {
-    const ns = getNamespace();
-    if (!ns) return;
-    const payload = createEventPayload(eventType, data);
-    ns.to('role:admin').emit(eventType, payload);
-  } catch (err) {
-    console.error(`[Realtime Emitter] Failed to emit ${eventType} to admin:`, err.message);
-  }
+  return emitProtectedRoom('role:admin', eventType, data);
 }
 
 /**
@@ -547,6 +699,8 @@ function emitAIProcessingFailed({ complaintId, jobId, error, citizenId = null, d
 
 module.exports = {
   createEventPayload,
+  isLiveUserAuthorizedForRoom,
+  emitProtectedRoom,
   emitToUser,
   emitToDepartment,
   emitToComplaintRoom,

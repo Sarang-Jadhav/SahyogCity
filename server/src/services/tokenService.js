@@ -17,14 +17,15 @@ const { getPool } = require('../config/database');
  * @param {string} params.userId - UUID of the user.
  * @param {string} params.tokenHash - SHA-256 hash of the refresh token.
  * @param {Date|string} params.expiresAt - Expiration timestamp.
+ * @param {object|null} [client=null] - Optional PostgreSQL client for transactional execution.
  * @returns {Promise<object>} The inserted refresh token database row.
  */
-async function storeRefreshToken({ userId, tokenHash, expiresAt }) {
+async function storeRefreshToken({ userId, tokenHash, expiresAt }, client = null) {
   if (!userId || !tokenHash || !expiresAt) {
     throw new Error('userId, tokenHash, and expiresAt are required to store a refresh token.');
   }
 
-  const pool = getPool();
+  const db = client || getPool();
   const query = `
     INSERT INTO refresh_tokens (user_id, token_hash, expires_at)
     VALUES ($1, $2, $3)
@@ -32,7 +33,7 @@ async function storeRefreshToken({ userId, tokenHash, expiresAt }) {
   `;
 
   const values = [userId, tokenHash, new Date(expiresAt)];
-  const result = await pool.query(query, values);
+  const result = await db.query(query, values);
   return result.rows[0];
 }
 
@@ -40,21 +41,25 @@ async function storeRefreshToken({ userId, tokenHash, expiresAt }) {
  * Finds a refresh token record by its SHA-256 hash.
  *
  * @param {string} tokenHash - SHA-256 hash of the token.
+ * @param {object|null} [client=null] - Optional PostgreSQL client.
+ * @param {object} [options={}]
+ * @param {boolean} [options.forUpdate=false] - Acquire FOR UPDATE row lock inside a transaction.
  * @returns {Promise<object|null>} The token row or null if not found.
  */
-async function findRefreshToken(tokenHash) {
+async function findRefreshToken(tokenHash, client = null, { forUpdate = false } = {}) {
   if (!tokenHash) {
     return null;
   }
 
-  const pool = getPool();
+  const db = client || getPool();
+  const lockClause = forUpdate ? ' FOR UPDATE' : '';
   const query = `
     SELECT id, user_id, token_hash, expires_at, is_revoked, replaced_by_hash, created_at, updated_at
     FROM refresh_tokens
-    WHERE token_hash = $1;
+    WHERE token_hash = $1${lockClause};
   `;
 
-  const result = await pool.query(query, [tokenHash]);
+  const result = await db.query(query, [tokenHash]);
   return result.rows[0] || null;
 }
 
@@ -63,23 +68,32 @@ async function findRefreshToken(tokenHash) {
  *
  * @param {string} tokenHash - SHA-256 hash of the token to revoke.
  * @param {string|null} [replacedByHash=null] - Optional hash of the new token in rotation.
- * @returns {Promise<object|null>} The updated token row or null if not found.
+ * @param {object|null} [client=null] - Optional PostgreSQL client.
+ * @param {object} [options={}]
+ * @param {boolean} [options.onlyIfActive=false] - Require is_revoked = FALSE for atomic rotation.
+ * @returns {Promise<object|null>} The updated token row or null if not found/already revoked.
  */
-async function revokeRefreshToken(tokenHash, replacedByHash = null) {
+async function revokeRefreshToken(
+  tokenHash,
+  replacedByHash = null,
+  client = null,
+  { onlyIfActive = false } = {}
+) {
   if (!tokenHash) {
     return null;
   }
 
-  const pool = getPool();
+  const db = client || getPool();
+  const activeFilter = onlyIfActive ? ' AND is_revoked = FALSE' : '';
   const query = `
     UPDATE refresh_tokens
     SET is_revoked = TRUE,
         replaced_by_hash = $2
-    WHERE token_hash = $1
+    WHERE token_hash = $1${activeFilter}
     RETURNING id, user_id, token_hash, expires_at, is_revoked, replaced_by_hash, created_at, updated_at;
   `;
 
-  const result = await pool.query(query, [tokenHash, replacedByHash]);
+  const result = await db.query(query, [tokenHash, replacedByHash]);
   return result.rows[0] || null;
 }
 
@@ -88,21 +102,22 @@ async function revokeRefreshToken(tokenHash, replacedByHash = null) {
  * Typically used on password change, account compromise, or global logout.
  *
  * @param {string} userId - UUID of the user.
+ * @param {object|null} [client=null] - Optional PostgreSQL client for transactional execution.
  * @returns {Promise<number>} Count of tokens revoked.
  */
-async function revokeAllUserRefreshTokens(userId) {
+async function revokeAllUserRefreshTokens(userId, client = null) {
   if (!userId) {
     return 0;
   }
 
-  const pool = getPool();
+  const db = client || getPool();
   const query = `
     UPDATE refresh_tokens
     SET is_revoked = TRUE
     WHERE user_id = $1 AND is_revoked = FALSE;
   `;
 
-  const result = await pool.query(query, [userId]);
+  const result = await db.query(query, [userId]);
   return result.rowCount || 0;
 }
 

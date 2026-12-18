@@ -10,6 +10,9 @@
 'use strict';
 
 const { getPool } = require('../config/database');
+const tokenService = require('./tokenService');
+const { invalidateUserSocketSessions } = require('../realtime');
+const { AUTHORITY_ROLES } = require('../utils/authorityContext');
 
 function createError(message, statusCode = 400, code = 'USER_ERROR') {
   const error = new Error(message);
@@ -145,63 +148,197 @@ async function getUserById(id) {
 }
 
 /**
- * Updates permitted user profile or administrative fields.
+ * Updates permitted user profile or administrative fields with strict
+ * authority integrity, administrator self/last-admin protection, atomic
+ * refresh-token revocation, and realtime session invalidation.
  *
  * @param {string} id - UUID of target user.
  * @param {object} updates - Fields to update.
  * @param {string} callerRole - Role of the requesting user.
+ * @param {string|null} [callerId=null] - UUID of the requesting user.
  * @returns {Promise<object>} Updated safe user profile.
  */
-async function updateUser(id, updates, callerRole) {
+async function updateUser(id, updates, callerRole, callerId = null) {
   const pool = getPool();
+  const requestedRole = updates.role_id !== undefined ? updates.role_id : updates.role;
+  const hasPrivilegedFieldUpdate = requestedRole !== undefined || updates.is_active !== undefined;
 
-  // Check if target user exists
-  const existing = await pool.query('SELECT id, role_id, is_active FROM users WHERE id = $1;', [id]);
-  if (existing.rows.length === 0) {
-    throw createError('User not found.', 404, 'USER_NOT_FOUND');
+  if (hasPrivilegedFieldUpdate && callerRole !== 'admin') {
+    throw createError(
+      'Only administrators can modify user roles or account activation status.',
+      403,
+      'FORBIDDEN'
+    );
   }
 
-  const setClauses = [];
-  const values = [];
-
-  // Fields allowed for self-updates
-  if (updates.name !== undefined) {
-    values.push(updates.name);
-    setClauses.push(`name = $${values.length}`);
-  }
-
-  if (updates.phone !== undefined) {
-    values.push(updates.phone || null);
-    setClauses.push(`phone = $${values.length}`);
-  }
-
-  // Administrative-only fields
-  if (callerRole === 'admin') {
-    const targetRole = updates.role_id || updates.role;
-    if (targetRole !== undefined) {
-      values.push(targetRole);
-      setClauses.push(`role_id = $${values.length}`);
+  if (callerId && callerId === id) {
+    if (updates.is_active === false) {
+      throw createError(
+        'Administrators cannot deactivate their own account.',
+        403,
+        'SELF_DEACTIVATION_FORBIDDEN'
+      );
     }
 
-    if (updates.is_active !== undefined) {
-      values.push(updates.is_active);
-      setClauses.push(`is_active = $${values.length}`);
+    if (requestedRole !== undefined && requestedRole !== 'admin') {
+      throw createError(
+        'Administrators cannot demote or change their own role.',
+        403,
+        'SELF_DEMOTION_FORBIDDEN'
+      );
     }
   }
 
-  if (setClauses.length === 0) {
-    return getUserById(id);
+  const client = await pool.connect();
+  let shouldRevokeSessions = false;
+  let isDeactivating = false;
+
+  try {
+    await client.query('BEGIN');
+
+    // Canonical deterministic lock acquisition order across all user rows involved:
+    // For privileged updates (role_id or is_active), lock {target user} U {all active admins}
+    // in a single query ordered by id ASC so concurrent admin modifications cannot deadlock.
+    let existingUser = null;
+    let activeAdminIds = [];
+
+    if (hasPrivilegedFieldUpdate) {
+      const lockedRes = await client.query(
+        `SELECT id, role_id, is_active
+         FROM users
+         WHERE id = $1 OR (role_id = 'admin' AND is_active = TRUE)
+         ORDER BY id ASC
+         FOR UPDATE;`,
+        [id]
+      );
+      existingUser = lockedRes.rows.find((row) => row.id === id) || null;
+      activeAdminIds = lockedRes.rows
+        .filter((row) => row.role_id === 'admin' && row.is_active === true)
+        .map((row) => row.id);
+    } else {
+      const existing = await client.query(
+        'SELECT id, role_id, is_active FROM users WHERE id = $1 FOR UPDATE;',
+        [id]
+      );
+      existingUser = existing.rows[0] || null;
+    }
+
+    if (!existingUser) {
+      throw createError('User not found.', 404, 'USER_NOT_FOUND');
+    }
+
+    const nextRole = callerRole === 'admin' && requestedRole !== undefined ? requestedRole : existingUser.role_id;
+    const nextIsActive = callerRole === 'admin' && updates.is_active !== undefined ? updates.is_active : existingUser.is_active;
+    const isRoleChanging = nextRole !== existingUser.role_id;
+    isDeactivating = existingUser.is_active === true && nextIsActive === false;
+
+    // Concurrent-safe last active administrator protection (using already-locked activeAdminIds)
+    if (
+      existingUser.role_id === 'admin' &&
+      existingUser.is_active === true &&
+      (isDeactivating || (isRoleChanging && nextRole !== 'admin'))
+    ) {
+      if (activeAdminIds.length <= 1) {
+        throw createError(
+          'Cannot deactivate or demote the last active administrator account.',
+          409,
+          'LAST_ADMIN_PROTECTED'
+        );
+      }
+    }
+
+    // Authority relationship integrity enforcement
+    if (isRoleChanging && AUTHORITY_ROLES.includes(nextRole)) {
+      const officerRes = await client.query(
+        `SELECT o.id, o.department_id, d.is_active AS department_is_active
+         FROM officers o
+         JOIN departments d ON d.id = o.department_id
+         WHERE o.user_id = $1
+         FOR UPDATE OF o;`,
+        [id]
+      );
+
+      if (officerRes.rows.length === 0) {
+        throw createError(
+          'Cannot assign officer or department_head role without an existing officer and department record.',
+          400,
+          'AUTHORITY_RELATIONSHIP_REQUIRED'
+        );
+      }
+
+      if (officerRes.rows[0].department_is_active !== true) {
+        throw createError(
+          'Cannot assign an authority role while the officer belongs to an inactive department.',
+          400,
+          'DEPARTMENT_INACTIVE'
+        );
+      }
+    }
+
+    const setClauses = [];
+    const values = [];
+
+    // Fields allowed for self-updates
+    if (updates.name !== undefined) {
+      values.push(updates.name);
+      setClauses.push(`name = $${values.length}`);
+    }
+
+    if (updates.phone !== undefined) {
+      values.push(updates.phone || null);
+      setClauses.push(`phone = $${values.length}`);
+    }
+
+    // Administrative-only fields
+    if (callerRole === 'admin') {
+      if (requestedRole !== undefined) {
+        values.push(requestedRole);
+        setClauses.push(`role_id = $${values.length}`);
+      }
+
+      if (updates.is_active !== undefined) {
+        values.push(updates.is_active);
+        setClauses.push(`is_active = $${values.length}`);
+      }
+    }
+
+    if (setClauses.length === 0) {
+      await client.query('COMMIT');
+      return getUserById(id);
+    }
+
+    values.push(id);
+    const updateQuery = `
+      UPDATE users
+      SET ${setClauses.join(', ')}
+      WHERE id = $${values.length}
+      RETURNING id;
+    `;
+
+    await client.query(updateQuery, values);
+
+    shouldRevokeSessions = isDeactivating || isRoleChanging;
+    if (shouldRevokeSessions) {
+      await tokenService.revokeAllUserRefreshTokens(id, client);
+    }
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
   }
 
-  values.push(id);
-  const updateQuery = `
-    UPDATE users
-    SET ${setClauses.join(', ')}
-    WHERE id = $${values.length}
-    RETURNING id;
-  `;
+  if (shouldRevokeSessions) {
+    invalidateUserSocketSessions(
+      id,
+      isDeactivating
+        ? 'Your account has been deactivated.'
+        : 'Your account role has changed. Please reconnect.'
+    );
+  }
 
-  await pool.query(updateQuery, values);
   return getUserById(id);
 }
 

@@ -125,7 +125,7 @@ function validateUpdateUser(req, res, next) {
   }
 
   // Privilege escalation check: role or status modifications
-  const targetRole = role_id || role;
+  const targetRole = role_id !== undefined ? role_id : role;
   if (targetRole !== undefined) {
     if (callerRole !== 'admin') {
       return res.status(403).json({

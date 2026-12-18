@@ -10,7 +10,12 @@
 
 const { Server: SocketIOServer } = require('socket.io');
 const config = require('../config');
-const { socketAuthMiddleware } = require('./socketAuth');
+const {
+  socketAuthMiddleware,
+  scheduleSocketExpiryTimer,
+  clearSocketExpiryTimer,
+  disconnectSocketSession,
+} = require('./socketAuth');
 const { registerRoomHandlers } = require('./roomHandlers');
 const { registerChatHandlers } = require('./chatHandlers');
 const { SOCKET_EVENTS } = require('./events');
@@ -51,6 +56,12 @@ function initRealtime(httpServer) {
 
   // Connection lifecycle handler
   realtimeNamespaceInstance.on(SOCKET_EVENTS.CONNECT, (socket) => {
+    // 0. Schedule automatic disconnect when access token expires
+    scheduleSocketExpiryTimer(socket);
+    socket.on(SOCKET_EVENTS.DISCONNECT, () => {
+      clearSocketExpiryTimer(socket);
+    });
+
     // 1. Register room join/leave handlers
     registerRoomHandlers(socket);
 
@@ -95,9 +106,43 @@ function getRealtimeNamespace() {
   return realtimeNamespaceInstance;
 }
 
+/**
+ * Disconnects all active /realtime sockets belonging to a specific userId
+ * (e.g. upon deactivation, role change, or department transfer) without
+ * affecting unrelated users.
+ *
+ * Note: Single-instance Socket.IO server adapter; emits notice, clears rooms,
+ * and forces disconnect cleanly.
+ *
+ * @param {string} userId - UUID of the affected user.
+ * @param {string} [reason='Your session permissions changed. Please reconnect.']
+ * @returns {number} Count of disconnected sockets.
+ */
+function invalidateUserSocketSessions(
+  userId,
+  reason = 'Your session permissions changed. Please reconnect.'
+) {
+  if (!userId || !realtimeNamespaceInstance || !realtimeNamespaceInstance.sockets) {
+    return 0;
+  }
+
+  let disconnected = 0;
+  try {
+    for (const [, socket] of realtimeNamespaceInstance.sockets) {
+      if (socket && socket.user && socket.user.id === userId) {
+        disconnectSocketSession(socket, 'SESSION_INVALIDATED', reason);
+        disconnected += 1;
+      }
+    }
+  } catch (_) {}
+
+  return disconnected;
+}
+
 module.exports = {
   initRealtime,
   getIO,
   getRealtimeNamespace,
+  invalidateUserSocketSessions,
   SOCKET_EVENTS,
 };

@@ -6,7 +6,7 @@
  * Routes:
  *   POST   /         → Admin only: create an officer record (promotes citizen → officer)
  *   GET    /         → Staff/Admin: list officers (department-scoped for non-admins)
- *   GET    /:id      → Staff/Admin: retrieve a single officer by officer UUID
+ *   GET    /:id      → Staff/Admin: retrieve officer profile (Admin: all, Head: own dept, Officer: self only)
  *   PATCH  /:id      → Dept Head (own dept) or Admin (global): update officer record
  */
 

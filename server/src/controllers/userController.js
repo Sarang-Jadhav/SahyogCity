@@ -43,8 +43,9 @@ async function getUserById(req, res) {
 async function updateUser(req, res) {
   const { id } = req.params;
   const callerRole = req.user.role;
+  const callerId = req.user.id;
 
-  const updatedUser = await userService.updateUser(id, req.body, callerRole);
+  const updatedUser = await userService.updateUser(id, req.body, callerRole, callerId);
 
   res.status(200).json({
     status: 'success',

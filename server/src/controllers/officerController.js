@@ -55,7 +55,10 @@ async function listOfficers(req, res) {
 
 async function getOfficerById(req, res) {
   const { id } = req.params;
-  const officer = await officerService.getOfficerById(id);
+  const officer = await officerService.getOfficerById(id, {
+    callerRole: req.user.role,
+    callerUserId: req.user.id,
+  });
 
   res.status(200).json({
     status: 'success',

@@ -14,19 +14,35 @@ const configuredSocketUrl =
   (import.meta.env.VITE_WS_BASE_URL || '').trim();
 const DEFAULT_SERVER_URL = configuredSocketUrl || 'http://localhost:3000';
 
+const TERMINAL_AUTH_ERROR_CODES = new Set([
+  'UNAUTHORIZED',
+  'INVALID_TOKEN',
+  'TOKEN_EXPIRED',
+  'TOKEN_REVOKED',
+  'ACCOUNT_DEACTIVATED',
+  'USER_NOT_FOUND',
+  'OFFICER_NOT_FOUND',
+  'DEPARTMENT_INACTIVE',
+  'SESSION_INVALIDATED',
+]);
+
 /**
  * Creates an authenticated Socket.IO connection to the /realtime namespace.
+ * Disables reconnect loops automatically if the server rejects or terminates the
+ * connection due to an expired, revoked, or invalid auth state.
  *
  * @param {string} token - JWT Access Token.
  * @param {string} [serverUrl=DEFAULT_SERVER_URL] - Backend server origin.
+ * @param {object} [options={}]
+ * @param {Function} [options.onAuthError] - Optional callback invoked once on terminal auth errors.
  * @returns {import('socket.io-client').Socket} Connected socket instance.
  */
-export function createRealtimeSocket(token, serverUrl = DEFAULT_SERVER_URL) {
+export function createRealtimeSocket(token, serverUrl = DEFAULT_SERVER_URL, options = {}) {
   if (!token) {
     throw new Error('Access token is required to initialize realtime socket.');
   }
 
-  const cleanUrl = serverUrl.replace(/\/api\/v1\/?$/, '').replace(/\/$/, '');
+  const cleanUrl = (serverUrl || DEFAULT_SERVER_URL).replace(/\/api\/v1\/?$/, '').replace(/\/$/, '');
   const realtimeUrl = `${cleanUrl}/realtime`;
 
   const socket = io(realtimeUrl, {
@@ -39,6 +55,40 @@ export function createRealtimeSocket(token, serverUrl = DEFAULT_SERVER_URL) {
     reconnectionDelay: 1000,
     reconnectionDelayMax: 5000,
     autoConnect: true,
+  });
+
+  let authErrorHandled = false;
+  const handleTerminalAuthError = (errorCode, payload) => {
+    if (!errorCode || !TERMINAL_AUTH_ERROR_CODES.has(errorCode)) {
+      return;
+    }
+
+    if (socket.io && socket.io.opts) {
+      socket.io.opts.reconnection = false;
+    }
+
+    if (!authErrorHandled) {
+      authErrorHandled = true;
+      if (typeof options?.onAuthError === 'function') {
+        try {
+          options.onAuthError(errorCode, payload);
+        } catch (_) {}
+      }
+    }
+
+    if (socket.connected || socket.active) {
+      socket.disconnect();
+    }
+  };
+
+  socket.on(SOCKET_EVENTS.CONNECT_ERROR, (err) => {
+    const code = err?.data?.error || err?.error || null;
+    handleTerminalAuthError(code, err?.data || err);
+  });
+
+  socket.on(SOCKET_EVENTS.ERROR, (payload) => {
+    const code = payload?.error || null;
+    handleTerminalAuthError(code, payload);
   });
 
   return socket;

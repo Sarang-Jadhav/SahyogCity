@@ -70,6 +70,16 @@ export default function OfficerManagement({
   const isCitizen = currentUser?.role === 'citizen';
   const canManageOfficers = isAdmin || isDeptHead;
 
+  function canManageOfficerRow(off) {
+    if (!off) return false;
+    if (isAdmin) return true;
+    if (!isDeptHead) return false;
+    if (off.user_id && currentUser?.id && off.user_id === currentUser.id) return false;
+    if (off.user_role && off.user_role !== 'officer') return false;
+    if (off.user_is_active === false) return false;
+    return true;
+  }
+
   // Obtain authorization token
   async function getAuthToken() {
     return authSessionToken || token || localStorage.getItem('accessToken') || localStorage.getItem('token') || '';
@@ -206,6 +216,7 @@ export default function OfficerManagement({
 
   // Open Edit Modal
   function handleOpenEdit(off) {
+    if (!canManageOfficerRow(off)) return;
     setEditingOfficer(off);
     setEditFormData({
       designation: off.designation || '',
@@ -308,7 +319,7 @@ export default function OfficerManagement({
 
   // Quick Toggle Availability
   async function handleToggleAvailability(off) {
-    if (!canManageOfficers) return;
+    if (!canManageOfficerRow(off)) return;
 
     setActionLoading(true);
     let activeToken = token || (await getAuthToken());
@@ -573,7 +584,7 @@ export default function OfficerManagement({
                         Details
                       </button>
 
-                      {canManageOfficers && (
+                      {canManageOfficerRow(off) && (
                         <>
                           <button
                             style={styles.editBtn}

@@ -65,7 +65,7 @@ function formatTimeAgo(isoString) {
 }
 
 export default function AppHeader({ onMenuToggle, isMobileMenuOpen }) {
-  const { user, role, token, logout } = useAuth();
+  const { user, role, token, logout, refreshTokens } = useAuth();
   const badge = ROLE_BADGES[role] || ROLE_BADGES.citizen;
   const displayName = user?.name || user?.email || 'User';
   const scopeLabel = getScopeLabel(role);
@@ -118,7 +118,13 @@ export default function AppHeader({ onMenuToggle, isMobileMenuOpen }) {
 
     let socket;
     try {
-      socket = createRealtimeSocket(token);
+      socket = createRealtimeSocket(token, undefined, {
+        onAuthError: (code) => {
+          if (code === 'TOKEN_EXPIRED' && typeof refreshTokens === 'function') {
+            refreshTokens();
+          }
+        },
+      });
     } catch (err) {
       return;
     }
@@ -153,7 +159,7 @@ export default function AppHeader({ onMenuToggle, isMobileMenuOpen }) {
       if (typeof unsubscribe === 'function') unsubscribe();
       if (socket && socket.disconnect) socket.disconnect();
     };
-  }, [token]);
+  }, [token, refreshTokens]);
 
   // ───────────────────────────────────────────────────────────────────────────
   // 3. Mark Single Notification Read

@@ -15,6 +15,7 @@
 'use strict';
 
 const { SOCKET_EVENTS } = require('./events');
+const { revalidateSocketSession } = require('./socketAuth');
 
 function getComplaintService() {
   return require('../services/complaintService');
@@ -63,8 +64,14 @@ function registerRoomHandlers(socket) {
         return;
       }
 
+      // Revalidate live user status, role, and department before authorizing room join
+      const activeUser = await revalidateSocketSession(socket, callback);
+      if (!activeUser) {
+        return;
+      }
+
       // Re-use core complaint service authorization logic
-      await getComplaintService().getComplaintById(complaintId, user);
+      await getComplaintService().getComplaintById(complaintId, activeUser);
 
       const complaintRoom = `complaint:${complaintId}`;
       socket.join(complaintRoom);

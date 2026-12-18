@@ -13,6 +13,7 @@
 const { SOCKET_EVENTS } = require('./events');
 const emitter = require('./emitter');
 const chatService = require('../services/chatService');
+const { revalidateSocketSession } = require('./socketAuth');
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -100,8 +101,14 @@ function registerChatHandlers(socket) {
         return;
       }
 
+      // Revalidate live user status, role, and department before persisting message
+      const activeUser = await revalidateSocketSession(socket, callback);
+      if (!activeUser) {
+        return;
+      }
+
       // Persist in PostgreSQL (Database is the source of truth, enforcing complaint-level RBAC)
-      const persistedMessage = await chatService.sendChatMessage(complaintId.trim(), user, {
+      const persistedMessage = await chatService.sendChatMessage(complaintId.trim(), activeUser, {
         message: trimmedMessage,
         messageType,
       });
@@ -161,14 +168,20 @@ function registerChatHandlers(socket) {
         return;
       }
 
+      // Revalidate live user status, role, and department before updating read receipt
+      const activeUser = await revalidateSocketSession(socket, callback);
+      if (!activeUser) {
+        return;
+      }
+
       // Update caller's last_read_at in PostgreSQL
-      const readState = await chatService.markConversationAsRead(complaintId.trim(), user);
+      const readState = await chatService.markConversationAsRead(complaintId.trim(), activeUser);
 
       // Broadcast read receipt event to authorized complaint room
       emitter.emitChatMessageRead(complaintId.trim(), {
         ...readState,
-        userName: user.name || null,
-        userRole: user.role || null,
+        userName: activeUser.name || null,
+        userRole: activeUser.role || null,
       });
 
       const successResponse = {
