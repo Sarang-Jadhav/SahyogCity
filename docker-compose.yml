@@ -165,6 +165,13 @@ services:
       BCRYPT_SALT_ROUNDS: ${BCRYPT_SALT_ROUNDS:-12}
       # Optional Gemini Analytics Assistant key (backend-only; leave blank to disable)
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      # Optional local development seed passwords (used only by manual `npm run seed:dev -- --confirm`)
+      DEV_SEED_ADMIN_PASSWORD: ${DEV_SEED_ADMIN_PASSWORD:-}
+      DEV_SEED_HEAD_SANITATION_PASSWORD: ${DEV_SEED_HEAD_SANITATION_PASSWORD:-}
+      DEV_SEED_OFFICER_SANITATION_PASSWORD: ${DEV_SEED_OFFICER_SANITATION_PASSWORD:-}
+      DEV_SEED_HEAD_ROADS_PASSWORD: ${DEV_SEED_HEAD_ROADS_PASSWORD:-}
+      DEV_SEED_OFFICER_ROADS_PASSWORD: ${DEV_SEED_OFFICER_ROADS_PASSWORD:-}
+      DEV_SEED_CITIZEN_PASSWORD: ${DEV_SEED_CITIZEN_PASSWORD:-}
     ports:
       - "${BACKEND_HOST_PORT:-3000}:3000"
     depends_on:

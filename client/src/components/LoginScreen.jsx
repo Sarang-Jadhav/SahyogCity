@@ -25,10 +25,18 @@ const STATS = [
   { value: '24/7', label: 'Complaint Tracking' },
 ];
 
+const LOGIN_ROLES = [
+  { id: 'citizen', label: 'Citizen', icon: '👤', placeholder: 'citizen@example.com' },
+  { id: 'officer', label: 'Civic Officer', icon: '👮', placeholder: 'officer@example.com' },
+  { id: 'department_head', label: 'Department Head', icon: '🏛️', placeholder: 'head@example.com' },
+  { id: 'admin', label: 'Administrator', icon: '🛡️', placeholder: 'admin@example.com' },
+];
+
 export default function LoginScreen() {
   const { login, register, loading, authError, setAuthError } = useAuth();
 
   const [mode, setMode] = useState('login'); // 'login' | 'register'
+  const [selectedRole, setSelectedRole] = useState('citizen');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
@@ -36,6 +44,7 @@ export default function LoginScreen() {
   const [localError, setLocalError] = useState(null);
 
   const displayError = localError || authError;
+  const activeRoleOption = LOGIN_ROLES.find((r) => r.id === selectedRole) || LOGIN_ROLES[0];
 
   /* ── Responsive breakpoint ─────────────────────────────────────────── */
   const [isDesktop, setIsDesktop] = useState(
@@ -65,7 +74,7 @@ export default function LoginScreen() {
 
     try {
       if (mode === 'login') {
-        await login(trimmedEmail, password);
+        await login(trimmedEmail, password, selectedRole);
       } else {
         const trimmedName = name.trim();
         if (!trimmedName) {
@@ -221,6 +230,44 @@ export default function LoginScreen() {
 
             {/* Form */}
             <form onSubmit={handleSubmit} style={s.form}>
+              {mode === 'login' && (
+                <div style={s.formGroup}>
+                  <span id="login-role-label" style={s.label}>
+                    Sign in as
+                  </span>
+                  <div
+                    role="radiogroup"
+                    aria-labelledby="login-role-label"
+                    style={s.roleGrid}
+                  >
+                    {LOGIN_ROLES.map((roleOpt) => {
+                      const active = selectedRole === roleOpt.id;
+                      return (
+                        <button
+                          key={roleOpt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          disabled={loading}
+                          onClick={() => {
+                            setSelectedRole(roleOpt.id);
+                            setLocalError(null);
+                            setAuthError(null);
+                          }}
+                          style={s.roleBtn(active)}
+                        >
+                          <span style={s.roleIcon} aria-hidden="true">{roleOpt.icon}</span>
+                          <span style={s.roleLabel}>{roleOpt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span style={s.fieldHint}>
+                    Authority accounts (Civic Officer, Department Head, Administrator) are provisioned separately.
+                  </span>
+                </div>
+              )}
+
               {mode === 'register' && (
                 <>
                   <div style={s.formGroup}>
@@ -268,7 +315,7 @@ export default function LoginScreen() {
                   type="email"
                   required
                   style={s.input}
-                  placeholder={mode === 'register' ? 'citizen@example.com' : 'name@sahyogcity.gov.in'}
+                  placeholder={mode === 'register' ? 'citizen@example.com' : activeRoleOption.placeholder}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   disabled={loading}
@@ -330,15 +377,16 @@ export default function LoginScreen() {
 const s = {
   /* ── Page wrapper ───────────────────────────────────────────────────── */
   page: (desk) => ({
-    height: desk ? '100vh' : 'auto',
-    minHeight: desk ? 'auto' : '100vh',
+    height: desk ? '100dvh' : 'auto',
+    minHeight: '100dvh',
     background: '#0b1329',
     color: '#e2e8f0',
     display: 'flex',
     flexDirection: 'column',
     fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
     boxSizing: 'border-box',
-    overflow: desk ? 'hidden' : 'auto',
+    overflowX: 'hidden',
+    overflowY: desk ? 'hidden' : 'auto',
   }),
 
   /* ── Split container ────────────────────────────────────────────────── */
@@ -524,15 +572,15 @@ const s = {
 
   authCard: (desk) => ({
     width: '100%',
-    maxWidth: desk ? '380px' : '480px',
+    maxWidth: desk ? '390px' : '480px',
     background: '#1e293b',
     border: '1px solid #334155',
     borderRadius: '1rem',
-    padding: desk ? '2rem 1.75rem' : '1.75rem 1.5rem',
+    padding: desk ? '1.5rem 1.65rem' : '1.5rem 1.25rem',
     boxShadow: '0 20px 40px -12px rgba(0,0,0,0.55), 0 0 80px -20px rgba(56,189,248,0.06)',
     display: 'flex',
     flexDirection: 'column',
-    gap: '1.25rem',
+    gap: '1rem',
   }),
 
   welcomeLabel: {
@@ -589,7 +637,38 @@ const s = {
   form: {
     display: 'flex',
     flexDirection: 'column',
-    gap: '1rem',
+    gap: '0.85rem',
+  },
+  roleGrid: {
+    display: 'grid',
+    gridTemplateColumns: '1fr 1fr',
+    gap: '0.45rem',
+  },
+  roleBtn: (isActive) => ({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '0.45rem',
+    padding: '0.5rem 0.65rem',
+    borderRadius: '0.5rem',
+    border: isActive ? '1px solid #3b82f6' : '1px solid #334155',
+    background: isActive ? 'rgba(37, 99, 235, 0.22)' : '#0f172a',
+    color: isActive ? '#f8fafc' : '#cbd5e1',
+    fontSize: '0.78rem',
+    fontWeight: isActive ? 700 : 500,
+    cursor: 'pointer',
+    textAlign: 'left',
+    transition: 'all 0.15s ease',
+    minWidth: 0,
+  }),
+  roleIcon: {
+    fontSize: '0.95rem',
+    lineHeight: 1,
+    flexShrink: 0,
+  },
+  roleLabel: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
   },
   formGroup: {
     display: 'flex',

@@ -38,6 +38,7 @@ async function login(req, res) {
   const result = await authService.login({
     email: req.body.email,
     password: req.body.password,
+    expectedRole: req.body.expectedRole,
   });
 
   res.status(200).json({

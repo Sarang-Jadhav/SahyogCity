@@ -11,6 +11,7 @@
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 const PHONE_REGEX = /^\+?[0-9]{10,15}$/;
+const VALID_LOGIN_ROLES = new Set(['citizen', 'officer', 'department_head', 'admin']);
 
 /**
  * Helper to build a standard 400 validation error response.
@@ -87,7 +88,7 @@ function validateRegister(req, res, next) {
  * Validates the login request body.
  */
 function validateLogin(req, res, next) {
-  const { email, password } = req.body || {};
+  const { email, password, expectedRole } = req.body || {};
   const errors = [];
 
   if (!email || typeof email !== 'string' || email.trim().length === 0) {
@@ -100,11 +101,25 @@ function validateLogin(req, res, next) {
     errors.push({ field: 'password', message: 'Password is required.' });
   }
 
+  if (expectedRole !== undefined && expectedRole !== null && expectedRole !== '') {
+    if (typeof expectedRole !== 'string' || !VALID_LOGIN_ROLES.has(expectedRole.trim().toLowerCase())) {
+      errors.push({
+        field: 'expectedRole',
+        message: 'Selected login role must be citizen, officer, department_head, or admin.',
+      });
+    }
+  }
+
   if (errors.length > 0) {
     return sendValidationError(res, errors);
   }
 
   req.body.email = email.trim().toLowerCase();
+  if (typeof expectedRole === 'string' && expectedRole.trim().length > 0) {
+    req.body.expectedRole = expectedRole.trim().toLowerCase();
+  } else {
+    delete req.body.expectedRole;
+  }
   next();
 }
 

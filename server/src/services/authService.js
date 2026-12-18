@@ -123,9 +123,10 @@ async function register({ name, email, password, phone = null }) {
  * @param {object} params
  * @param {string} params.email - User's email.
  * @param {string} params.password - User's password.
+ * @param {string} [params.expectedRole] - Optional expected role selected on the login screen.
  * @returns {Promise<object>} Authenticated user and tokens.
  */
-async function login({ email, password }) {
+async function login({ email, password, expectedRole = null }) {
   const pool = getPool();
   const normalizedEmail = email.trim().toLowerCase();
 
@@ -148,6 +149,16 @@ async function login({ email, password }) {
   const isPasswordValid = await comparePassword(password, user.password_hash);
   if (!isPasswordValid) {
     throw createAuthError('Invalid email or password.', 401, 'INVALID_CREDENTIALS');
+  }
+
+  // Verify optional expectedRole only AFTER valid password verification so unauthenticated
+  // requests cannot enumerate account roles, and BEFORE mutating login timestamps or issuing tokens.
+  if (expectedRole && user.role_id !== expectedRole) {
+    throw createAuthError(
+      'This account does not match the selected login role. Please choose the matching role.',
+      403,
+      'ROLE_MISMATCH'
+    );
   }
 
   // Update last_login_at timestamp asynchronously

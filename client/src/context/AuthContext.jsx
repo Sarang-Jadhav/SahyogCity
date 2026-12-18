@@ -151,17 +151,22 @@ export function AuthProvider({ children }) {
   }, [fetchMe, refreshTokens, clearSession]);
 
   /**
-   * Authenticate user with email and password via POST /api/v1/auth/login.
+   * Authenticate user with email, password, and optional expectedRole via POST /api/v1/auth/login.
    */
-  const login = useCallback(async (email, password) => {
+  const login = useCallback(async (email, password, expectedRole) => {
     setLoading(true);
     setAuthError(null);
 
     try {
+      const payload = {
+        email: email.trim(),
+        password,
+        ...(expectedRole ? { expectedRole } : {}),
+      };
       const res = await fetch(`${API_BASE_URL}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), password }),
+        body: JSON.stringify(payload),
       });
 
       const data = await res.json();
